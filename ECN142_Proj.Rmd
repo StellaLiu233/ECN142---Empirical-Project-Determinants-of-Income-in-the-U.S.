@@ -1,0 +1,369 @@
+---
+title: "ECN142_Proj"
+author: "Stella Liu"
+date: "March 15, 2026"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r, results='asis', echo=FALSE, warning = FALSE, message = FALSE}
+set.seed(1)
+
+library(ISLR2)#textbook library
+library(tidyverse) #great for data cleaning 
+library(class)
+library(ipumsr)
+library(boot)
+library(leaps)
+library(glmnet)
+library(pls)
+library(caret)
+library(tree)
+library(randomForest)
+library(ggplot2)
+library(knitr)
+```
+
+# Abstract 
+
+# 1. Introduction 
+
+# 2. Data
+
+```{r, results='asis', echo=FALSE, warning = FALSE, message = FALSE}
+ddi <- read_ipums_ddi("C:/Users/stela/Downloads/UCD Class/ECN142/usa_00001.xml")
+data <- read_ipums_micro(ddi)
+```
+
+Citation: Steven Ruggles, Sarah Flood, Matthew Sobek, Daniel Backman, Grace Cooper, Julia A. Rivera Drew, Stephanie Richards, Renae Rodgers, Jonathan Schroeder, and Kari C.W. Williams. IPUMS USA: Version 16.0 [dataset]. Minneapolis, MN: IPUMS, 2025. https://doi.org/10.18128/D010.V16.0
+
+Dimension and variables:   
+
+```{r, results='asis', echo=FALSE}
+dim(data)
+names(data)
+data$INCTOT <- as.numeric(data$INCTOT)
+data_clean <- na.omit(data)
+```
+
+```{r summary_var_plot, echo=FALSE}
+vars <- c("EDUC","INCTOT","WKSWORK1","UHRSWORK","SEX","AGE","RACE","HISPAN")
+
+summary_stats <- data.frame(
+  Description = c(
+    "Educational attainment",
+    "Total personal income",
+    "Weeks worked last year",
+    "Usual hours worked per week",
+    "Sex",
+    "Age",
+    "Race",
+    "Hispanic origin"),
+  Mean = sapply(data[vars], function(x) round(mean(as.numeric(x), na.rm = TRUE), 2)),
+  SD   = sapply(data[vars], function(x) round(sd(as.numeric(x), na.rm = TRUE), 2)),
+  Min  = sapply(data[vars], function(x) round(min(as.numeric(x), na.rm = TRUE), 2)),
+  Max  = sapply(data[vars], function(x) round(max(as.numeric(x), na.rm = TRUE), 2))
+)
+
+knitr::kable(summary_stats)
+```
+
+```{r, results='asis', echo=FALSE}
+plot(INCTOT ~ EDUC,
+     data = data,
+     subset = !is.na(EDUC) & !is.na(INCTOT),
+     pch = 16, cex = 0.4,
+     col = rgb(0,0,0,0.3),
+     xlab = "Education Level",
+     ylab = "Total Personal Income",main = "Figure 2: Scatterplot of Education level vs Total Income
+",cex.main = 0.8,
+     font.main = 2)
+lm_model <- lm(INCTOT ~ EDUC, data = data)
+abline(lm_model, col = "red", lwd = 2)
+```
+```{r, results='asis', echo=FALSE}
+data$SEX    <- factor(data$SEX)
+data$RACE   <- factor(data$RACE)
+data$HISPAN <- factor(data$HISPAN)
+data$EDUC   <- factor(data$EDUC)
+
+small_data <- data[sample(nrow(data), 5000), ]
+
+vars <- small_data[, c("INCTOT","EDUC","WKSWORK1","UHRSWORK","AGE")]
+
+pairs(vars,
+      main = "Figure 1: Scatterplot Matrix of Income and Key Predictor Variables",cex.main = 0.8,
+     font.main = 2)
+```
+
+# 3. Model 
+    
+KNN classifications
+
+```{r, results='asis', echo=TRUE}
+set.seed(3)
+
+data$HighIncome <- ifelse(data$INCTOT > median(data$INCTOT, na.rm = TRUE), 1, 0)
+y <- factor(data$HighIncome)
+
+sub_index <- sample(1:nrow(data), 20000)
+
+data_small <- data[sub_index, ]
+y_small <- y[sub_index]
+
+X_small <- model.matrix(~ AGE + SEX + RACE + HISPAN + EDUC + WKSWORK1 + UHRSWORK, data = data_small)[, -1]
+X_small <- scale(X_small)
+
+K <- 5
+n <- nrow(X_small)
+folds <- sample(rep(1:K, length.out = n))
+errors <- matrix(0, nrow = K, ncol = 4)
+
+for (fold in 1:K) {
+  train_x <- X_small[folds != fold, , drop = FALSE]
+  test_x  <- X_small[folds == fold, , drop = FALSE]
+  train_y <- y_small[folds != fold]
+  test_y  <- y_small[folds == fold]
+  
+  for (k_val in 1:4) {
+    pred <- knn(train = train_x,
+                test  = test_x,
+                cl    = train_y,
+                k     = k_val,
+                use.all = TRUE)
+    errors[fold, k_val] <- mean(pred != test_y)
+  }
+}
+
+colMeans(errors)
+```
+
+(i). Linear regression
+
+```{r, results='hide', echo=FALSE}
+data$SEX    <- factor(data$SEX)
+data$RACE   <- factor(data$RACE)
+data$HISPAN <- factor(data$HISPAN)
+data$EDUC   <- factor(data$EDUC)
+
+linear_model <- lm(INCTOT ~ SEX + AGE + RACE + HISPAN + EDUC + WKSWORK1 + UHRSWORK, data = data)
+
+summary(linear_model)
+```
+
+(ii). Polynomial regression
+
+```{r, results='hide', echo=FALSE}
+poly_model <- lm(INCTOT ~ SEX + RACE + HISPAN + EDUC + WKSWORK1 + UHRSWORK + AGE+I(AGE^2), data = data)
+summary(poly_model)
+```
+
+(iii). Step Function Model 
+
+```{r, results='asis', echo=TRUE}
+data$AGE_group <- cut(data$AGE,
+                      breaks = c(20,25,30,40,50,60,64,70),
+                      include.lowest = TRUE)
+
+step_model <- lm(INCTOT ~ SEX + AGE_group + RACE +
+                HISPAN + EDUC + WKSWORK1 + UHRSWORK,
+                 data = data)
+
+summary(step_model)
+```
+
+```{r, results='asis', echo=TRUE}
+step_model <- data.frame(
+  Age_Group = factor(c("(25,30]", "(30,40]", "(40,50]", "(50,60]", "(60,64]")),
+  Effect = c(3596.269, 16301.009, 26825.002, 30834.223, 34570.100) # baseline if missing
+)
+
+plot(step_model$Age_Group, step_model$Effect,
+     type = "b",
+     xlab = "Age Group",
+     ylab = "Income difference", main = "Figure 3: Income difference across Age groups", cex.main = 0.8,font.main = 2)
+```
+
+(iv). a lasso model
+
+```{r, results='asis', echo=TRUE}
+x <- model.matrix(INCTOT ~ SEX + AGE + I(AGE^2) + RACE + HISPAN + EDUC + WKSWORK1 + UHRSWORK, data=data_clean)[,-1]
+y <- data_clean$INCTOT
+
+cv.lasso <- cv.glmnet(x,y,alpha=1)
+lasso_mse=min(cv.lasso$cvm)
+
+coef(cv.lasso, s=cv.lasso$lambda.min)
+```
+
+(v). prediction methods
+
+(a) 
+
+```{r, results='asis', echo=TRUE}
+sub_index <- sample(1:nrow(data_clean), 20000)
+data_small <- data_clean[sub_index, ]
+
+set.seed(1)
+
+index <- sample(1:nrow(data_small), nrow(data_small)/2)
+
+train_data <- data_small[index, ]
+test_data  <- data_small[-index, ]
+
+train_data$AGE2 <- train_data$AGE^2
+test_data$AGE2  <- test_data$AGE^2
+```
+
+(b) regression tree
+
+```{r, results='asis', echo=TRUE}
+tree1 <- tree(INCTOT ~ SEX + AGE+AGE2 + RACE + HISPAN + EDUC + WKSWORK1 + UHRSWORK, data = train_data)
+
+summary(tree1)
+
+plot(tree1)
+title(main = "Figure 4: Regression Tree Plot",
+      cex.main = 1,
+      font.main = 2)
+text(tree1, pretty = 0)
+
+pred.tree <- predict(tree1, test_data)
+
+mse.tree <- mean((pred.tree - test_data$INCTOT)^2)
+```
+
+(c) random forests
+
+```{r, results='asis', echo=TRUE}
+rf.tree <- randomForest(INCTOT ~ SEX + AGE +AGE2+ RACE + HISPAN + EDUC + WKSWORK1 + UHRSWORK, data = train_data, mtry=8, ntree=30, importance = TRUE)
+
+pred.rf <- predict(rf.tree, test_data)
+
+mse.rf <- mean((pred.rf - test_data$INCTOT)^2)
+
+importance(rf.tree)
+
+mse.rf.values <- rep(NA, 8)
+for(i in 1:8){
+  rf.temp <- randomForest(INCTOT ~ SEX + AGE +AGE2+ RACE + HISPAN + EDUC + WKSWORK1 + UHRSWORK, data = train_data, mtry = i, ntree=30)
+  pred.temp <- predict(rf.temp, test_data)
+  mse.rf.values[i] <- mean((pred.temp - test_data$INCTOT)^2)
+}
+mse.rf.values
+
+plot(1:8, mse.rf.values, type = "b",
+     xlab = "mtry",
+     ylab = "Test MSE",main="Figure 5: Test MSE vs. mtry Random Forest",cex.main = 0.8,
+     font.main = 2 )
+```
+
+# 4. Results
+
+```{r, results='asis', echo=TRUE}
+#Cross-validated MSE comparison 
+
+# 4 Fold CV - linear
+set.seed(1)
+K <- 4
+n <- nrow(data)
+folds <- sample(rep(1:K, length.out = n))
+mse <- rep(0, K)
+for (k in 1:K) {
+  train <- data[folds != k, ]
+  test  <- data[folds == k, ]
+  model <- lm(INCTOT ~ SEX + AGE + RACE +
+                HISPAN + EDUC + WKSWORK1 + UHRSWORK,
+              data = train)
+  pred <- predict(model, test)
+  mse[k] <- mean((test$INCTOT - pred)^2)
+}
+mse1=mean(mse)
+
+# 4 Fold CV - quadratic age
+set.seed(2)
+K <- 4
+n <- nrow(data)
+folds <- sample(rep(1:K, length.out = n))
+mse <- rep(0, K)
+for (k in 1:K) {
+  train <- data[folds != k, ]
+  test  <- data[folds == k, ]
+  model <- lm(INCTOT ~ SEX + AGE + I(AGE^2) + RACE +
+                HISPAN + EDUC + WKSWORK1 + UHRSWORK,
+              data = train)
+  pred <- predict(model, test)
+  mse[k] <- mean((test$INCTOT - pred)^2)
+}
+mse2=mean(mse)
+```
+```{r, results='asis', echo=TRUE}
+# Step
+set.seed(5)
+train_index <- sample(1:nrow(data_small), nrow(data_small)/2)
+train_data <- data_small[train_index, ]
+test_data  <- data_small[-train_index, ]
+
+train_data$AGE_group <- cut(train_data$AGE,
+                            breaks = c(20,25,30,40,50,60,64,70),
+                            include.lowest = TRUE)
+
+test_data$AGE_group <- cut(test_data$AGE,
+                           breaks = c(20,25,30,40,50,60,64,70),
+                           include.lowest = TRUE)
+
+step_model <- lm(INCTOT ~ SEX + AGE_group + RACE + HISPAN + EDUC + WKSWORK1 + UHRSWORK,
+                 data = train_data)
+
+pred_step <- predict(step_model, newdata = test_data)
+mse_step <- mean((pred_step - test_data$INCTOT)^2)
+
+# Summary
+model_names <- c("Linear Model",
+                 "Polynomial Model","Step Function Model", "LASSO Model", "Regression Tree Model",
+                 "Random Forest Model")
+
+mse_values <- c(mse1,
+                mse2,mse_step,
+                lasso_mse, mse.tree,
+                mse.rf)
+
+results_table <- data.frame(
+  Model = model_names,
+  Test_MSE = round(mse_values,2)
+)
+
+knitr::kable(results_table)
+```
+
+```{r, results='asis', echo=TRUE}
+new_person_step <- train_data[1, ]
+
+new_person_step$AGE_group <- factor("(25,30]", levels = levels(train_data$AGE_group))
+new_person_step$SEX       <- train_data$SEX[1]      # preserves factor type and levels
+new_person_step$RACE      <- train_data$RACE[1]     # preserves factor type
+new_person_step$HISPAN    <- train_data$HISPAN[1]
+new_person_step$EDUC      <- train_data$EDUC[10]    # pick 10th level
+new_person_step$WKSWORK1  <- 52
+new_person_step$UHRSWORK  <- 40
+
+predict(step_model, new_person_step)
+```
+
+# 5. Conclusion 
+
+# References 
+
+```{r, results='asis', echo=FALSE}
+cat("\\newpage") #new page
+```
+
+# Appendix: R code
+
+```{r, ref.label=knitr::all_labels(),echo=TRUE,eval=FALSE}
+```
